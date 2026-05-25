@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Dashboard Folios 2026 - Interactivo</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <style>
+        * { box-sizing: border-box; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        body { background: #f0f2f5; margin: 0; padding: 20px; }
+        .container { max-width: 1400px; margin: 0 auto; }
+        .header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 20px; border-radius: 15px; margin-bottom: 20px; }
+        .header h1 { margin: 0 0 10px 0; }
+        .controls { display: flex; gap: 15px; flex-wrap: wrap; margin-top: 15px; align-items: center; }
+        .controls select, .controls input { padding: 10px; border-radius: 8px; border: none; font-size: 14px; background: white; cursor: pointer; }
+        .refresh-btn { background: #ff6b6b; color: white; border: none; padding: 10px 20px; border-radius: 8px; cursor: pointer; font-weight: bold; }
+        .refresh-btn:hover { background: #ff4757; }
+        .auto-refresh { background: #4ecdc4; color: white; border: none; padding: 10px 15px; border-radius: 8px; cursor: pointer; font-size: 12px; }
+        .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 30px; }
+        .kpi-card { background: white; padding: 20px; border-radius: 15px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); text-align: center; transition: transform 0.2s; }
+        .kpi-card:hover { transform: translateY(-5px); }
+        .kpi-value { font-size: 32px; font-weight: bold; background: linear-gradient(135deg, #667eea, #764ba2); -webkit-background-clip: text; background-clip: text; color: transparent; margin: 10px 0; }
+        .kpi-label { color: #666; font-size: 14px; text-transform: uppercase; letter-spacing: 1px; }
+        .chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(500px, 1fr)); gap: 25px; margin-bottom: 30px; }
+        .chart-card { background: white; border-radius: 15px; padding: 20px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        .chart-card h3 { margin-top: 0; color: #333; border-left: 4px solid #667eea; padding-left: 12px; }
+        canvas { max-height: 300px; width: 100%; }
+        .table-container { overflow-x: auto; margin-bottom: 30px; }
+        .data-table { width: 100%; border-collapse: collapse; background: white; border-radius: 15px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
+        .data-table th { background: #667eea; color: white; padding: 12px; text-align: left; }
+        .data-table td { padding: 10px 12px; border-bottom: 1px solid #eee; }
+        .data-table tr:hover { background: #f5f5f5; }
+        .loading { text-align: center; padding: 50px; font-size: 18px; color: #667eea; }
+        .error { color: red; text-align: center; padding: 20px; background: #ffe0e0; border-radius: 10px; }
+        .timestamp { text-align: right; font-size: 12px; color: #888; margin-top: 10px; }
+        @media (max-width: 768px) { .chart-grid { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body>
+<div class="container">
+    <div class="header">
+        <h1>📊 DASHBOARD DE FOLIOS 2026</h1>
+        <p>Actualización automática desde Google Sheets | Datos en tiempo real</p>
+        <div class="controls">
+            <select id="mesFilter"><option value="todos">📅 Todos los meses</option></select>
+            <select id="ubicacionFilter"><option value="todos">📍 Todas las ubicaciones</option></select>
+            <select id="edificioFilter"><option value="todos">🏢 Todos los edificios</option></select>
+            <select id="servicioFilter"><option value="todos">🔧 Todos los servicios</option></select>
+            <button class="refresh-btn" onclick="cargarDatos()">🔄 Actualizar ahora</button>
+            <button class="auto-refresh" onclick="toggleAutoRefresh()" id="autoRefreshBtn">⏱️ Auto-refresh ON</button>
+        </div>
+    </div>
+
+    <div id="dashboardContent">
+        <div class="loading">⏳ Cargando datos desde Google Sheets...</div>
+    </div>
+</div>
+
+<script>
+    // ============ CONFIGURACIÓN ============
+    const SPREADSHEET_ID = "2PACX-1vQfc5iZSyeet-ZAJQnbF3vWVNYpMIFZu2N4u2_VlA9rxGYUc8LN81q8V6kR6lXlLJioehyCY2GWFdBe";
+    const GID = 1075679830;  // ← TU GID CORRECTO
+    const CSV_URL = `https://docs.google.com/spreadsheets/d/e/${SPREADSHEET_ID}/export?format=csv&gid=${GID}`;
+    
+    let datosOriginales = [];
+    let charts = {};
+    let autoRefreshInterval = null;
+    let autoRefreshActive = true;
+    
+    // ============ FUNCIÓN PRINCIPAL: CARGAR CSV ============
+    async function cargarDatos() {
+        document.getElementById('dashboardContent').innerHTML = '<div class="loading">⏳ Cargando datos desde Google Sheets...</div>';
+        try {
+            const response = await fetch(CSV_URL);
+            if (!response.ok) throw new Error(`HTTP ${response.status} - ${response.statusText}`);
+            const csvText = await response.text();
+            const parsed = parseCSV(csvText);
+            if (parsed.length < 2) throw new Error("No se encontraron datos en la hoja");
+            
+            const headers = parsed[0];
+            const rows = parsed.slice(1).filter(row => row.length >= headers.length && row[0] && row[0].trim() !== "");
+            
+            datosOriginales = rows.map(row => {
+                let obj = {};
+                headers.forEach((h, idx) => { 
+                    let cleanHeader = h.trim();
+                    obj[cleanHeader] = (row[idx] || "").trim();
+                });
+                return obj;
+            });
+            
+            actualizarDashboard();
+        } catch (error) {
+            console.error(error);
+            document.getElementById('dashboardContent').innerHTML = `<div class="error">❌ Error al cargar datos: ${error.message}<br><br>💡 Verifica que la hoja sea pública (Compartir → Cualquier persona con el enlace puede ver)</div>`;
+        }
+    }
+    
+    function parseCSV(text) {
+        const rows = [];
+        let inQuote = false;
+        let currentRow = [];
+        let currentField = "";
+        for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            if (ch === '"') {
+                inQuote = !inQuote;
+            } else if (ch === ',' && !inQuote) {
+                currentRow.push(currentField);
+                currentField = "";
+            } else if (ch === '\r') {
+                continue;
+            } else if (ch === '\n' && !inQuote) {
+                currentRow.push(currentField);
+                rows.push(currentRow);
+                currentRow = [];
+                currentField = "";
+            } else {
+                currentField += ch;
+            }
+        }
+        if (currentField || currentRow.length) rows.push([...currentRow, currentField]);
+        return rows;
+    }
+    
+    // ============ PROCESAMIENTO Y RENDERIZADO ============
+    function actualizarDashboard() {
+        if (!datosOriginales.length) return;
+        
+        // Identificar columnas (mapeo exacto a tus datos)
+        const headers = Object.keys(datosOriginales[0]);
+        
+        // Buscar columnas por nombre exacto o parcial
+        const colPartida = headers.find(k => k.includes('PARTIDA')) || headers[0];
+        const colSolicitud = headers.find(k => k.includes('Solicitud') && !k.includes('Fecha')) || headers[1];
+        const colSolicitante = headers.find(k => k.includes('Solicitante')) || headers[2];
+        const colFechaSolicitud = headers.find(k => k.includes('Fecha Solicitud') || (k.includes('Fecha') && k.includes('Solicitud'))) || headers[3];
+        const colFechaAtencion = headers.find(k => k.includes('Fecha de Atención') || (k.includes('Fecha') && k.includes('Atención'))) || headers[4];
+        const colServicio = headers.find(k => k.includes('Servicio') && !k.includes('Desglose')) || headers[5];
+        const colComentarios = headers.find(k => k.includes('Comentarios') || k.includes('Solicitud')) || headers[6];
+        const colUbicacion = headers.find(k => k.includes('Ubicación') || k.includes('Ubicacion')) || headers[7];
+        const colDesglose = headers.find(k => k.includes('Desglose')) || headers[8];
+        const colBesco = headers.find(k => k.includes('Besco')) || headers[9];
+        const colOtro = headers.find(k => k.includes('Otro')) || headers[10];
+        const colTotalFolios = headers.find(k => k.includes('Total Folios') || k.includes('Total')) || headers[11];
+        
+        // Obtener filtros
+        const mesSel = document.getElementById('mesFilter').value;
+        const ubicSel = document.getElementById('ubicacionFilter').value;
+        const edifSel = document.getElementById('edificioFilter').value;
+        const servSel = document.getElementById('servicioFilter').value;
+        
+        // Filtrar datos
+        let datosFiltrados = datosOriginales.filter(row => {
+            let fechaRaw = row[colFechaSolicitud];
+            let mes = fechaRaw ? getMonthName(fechaRaw) : "Desconocido";
+            let ubic = row[colUbicacion] || "";
+            let edificio = extraerEdificio(ubic);
+            let servicio = row[colServicio] || "";
+            
+            if (mesSel !== 'todos' && mes !== mesSel) return false;
+            if (ubicSel !== 'todos' && ubic !== ubicSel) return false;
+            if (edifSel !== 'todos' && edificio !== edifSel) return false;
+            if (servSel !== 'todos' && servicio !== servSel) return false;
+            return true;
+        });
+        
+        // Si no hay datos filtrados, mostrar mensaje
+        if (datosFiltrados.length === 0) {
+            document.getElementById('dashboardContent').innerHTML = '<div class="error">⚠️ No hay datos con los filtros seleccionados</div>';
+            return;
+        }
+        
+        // ============ CÁLCULO DE KPIS ============
+        const totalFolios = datosFiltrados.reduce((sum, row) => {
+            let val = parseFloat(row[colTotalFolios]) || 0;
+            return sum + val;
+        }, 0);
+        
+        const categoriasUnicas = new Set(datosFiltrados.map(r => r[colServicio]).filter(v => v && v !== ""));
+        const ubicacionesUnicas = new Set(datosFiltrados.map(r => r[colUbicacion]).filter(v => v && v !== ""));
+        const edificiosUnicas = new Set(datosFiltrados.map(r => extraerEdificio(r[colUbicacion] || "")).filter(v => v && v !== ""));
+        
+        // ============ DATOS PARA GRÁFICOS ============
+        const foliosPorMes = {};
+        const foliosPorUbicacion = {};
+        const foliosPorEdificio = {};
+        const foliosPorCategoria = {};
+        const foliosPorFecha = {};
+        const tipoReporte = { "Diario": 0, "Semanal": 0, "Mensual": 0 };
+        
+        datosFiltrados.forEach(row => {
+            let folio = parseFloat(row[colTotalFolios]) || 0;
+            let fechaRaw = row[colFechaSolicitud];
+            let mes = fechaRaw ? getMonthName(fechaRaw) : "Desconocido";
+            let ubic = row[colUbicacion] || "Sin ubicación";
+            let edificio = extraerEdificio(ubic);
+            let categoria = row[colServicio] || "General";
+            let fechaKey = fechaRaw || "sin fecha";
+            
+            // Calcular tipo de reporte basado en diferencia de fechas
+            let tipo = "Mensual";
+            if (fechaRaw && row[colFechaAtencion]) {
+                let fechaSol = new Date(fechaRaw);
+                let fechaAte = new Date(row[colFechaAtencion]);
+                let diffDias = Math.ceil(Math.abs(fechaAte - fechaSol) / (1000 * 60 * 60 * 24));
+                if (diffDias <= 1) tipo = "Diario";
+                else if (diffDias <= 7) tipo = "Semanal";
+                else tipo = "Mensual";
+            }
+            
+            foliosPorMes[mes] = (foliosPorMes[mes] || 0) + folio;
+            foliosPorUbicacion[ubic] = (foliosPorUbicacion[ubic] || 0) + folio;
+            foliosPorEdificio[edificio] = (foliosPorEdificio[edificio] || 0) + folio;
+            foliosPorCategoria[categoria] = (foliosPorCategoria[categoria] || 0) + folio;
+            foliosPorFecha[fechaKey] = (foliosPorFecha[fechaKey] || 0) + folio;
+            tipoReporte[tipo] = (tipoReporte[tipo] || 0) + folio;
+        });
+        
+        // Ordenar meses cronológicamente
+        const ordenMeses = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
+        const mesesOrdenados = Object.keys(foliosPorMes).sort((a,b) => ordenMeses.indexOf(a) - ordenMeses.indexOf(b));
+        const valoresMesesOrdenados = mesesOrdenados.map(m => foliosPorMes[m]);
+        
+        // Top 10
+        const topUbicaciones = Object.entries(foliosPorUbicacion).sort((a,b) => b[1]-a[1]).slice(0,10);
+        const topEdificios = Object.entries(foliosPorEdificio).sort((a,b) => b[1]-a[1]).slice(0,10);
+        const topCategorias = Object.entries(foliosPorCategoria).sort((a,b) => b[1]-a[1]).slice(0,10);
+        
+        // Tabla detallada por edificio
+        const edificiosDetalle = Object.entries(foliosPorEdificio).map(([edif, total]) => {
+            const serviciosEnEdificio = [...new Set(datosFiltrados.filter(r => extraerEdificio(r[colUbicacion] || "") === edif).map(r => r[colServicio]).filter(s => s && s !== ""))];
+            return { edificio: edif, totalFolios: total, servicios: serviciosEnEdificio.slice(0,3).join(", ") + (serviciosEnEdificio.length > 3 ? "..." : "") };
+        }).sort((a,b) => b.totalFolios - a.totalFolios);
+        
+        // ============ RENDERIZAR HTML ============
+        const html = `
+            <div class="kpi-grid">
+                <div class="kpi-card"><div class="kpi-label">📄 TOTAL FOLIOS</div><div class="kpi-value">${totalFolios.toLocaleString()}</div></div>
+                <div class="kpi-card"><div class="kpi-label">🏷️ CATEGORÍAS (SERVICIOS)</div><div class="kpi-value">${categoriasUnicas.size}</div></div>
+                <div class="kpi-card"><div class="kpi-label">📍 UBICACIONES</div><div class="kpi-value">${ubicacionesUnicas.size}</div></div>
+                <div class="kpi-card"><div class="kpi-label">🏢 EDIFICIOS</div><div class="kpi-value">${edificiosUnicas.size}</div></div>
+            </div>
+            
+            <div class="chart-grid">
+                <div class="chart-card"><h3>📈 Tendencia Temporal: Folios por Fecha</h3><canvas id="chartTendencia"></canvas></div>
+                <div class="chart-card"><h3>📊 Comparativa de Meses</h3><canvas id="chartMeses"></canvas></div>
+                <div class="chart-card"><h3>📍 Distribución por Ubicación (Top 8)</h3><canvas id="chartUbicacion"></canvas></div>
+                <div class="chart-card"><h3>🏢 Folios por Edificio</h3><canvas id="chartEdificios"></canvas></div>
+                <div class="chart-card"><h3>🥇 Top 10 Ubicaciones con más Folios</h3><canvas id="chartTopUbicaciones"></canvas></div>
+                <div class="chart-card"><h3>🏆 Top 10 Edificios con más Reportes</h3><canvas id="chartTopEdificios"></canvas></div>
+                <div class="chart-card"><h3>⭐ Top 10 Categorías con más Folios</h3><canvas id="chartTopCategorias"></canvas></div>
+                <div class="chart-card"><h3>📋 Tipos de Reporte (por tiempo de atención)</h3><canvas id="chartTiposReporte"></canvas></div>
+            </div>
+            
+            <div class="chart-card"><h3>🏢 Tabla Detallada por Edificio</h3>
+                <div class="table-container">
+                    <table class="data-table">
+                        <thead><tr><th>Edificio</th><th>Total Folios</th><th>Tipos de Servicio en este Edificio</th></tr></thead>
+                        <tbody>
+                            ${edificiosDetalle.map(e => `<tr><td>${e.edificio}</td><td>${e.totalFolios.toLocaleString()}</td><td>${e.servicios || "No registrados"}</td></tr>`).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            
+            <div class="chart-card"><h3>📋 Servicios por Edificio (Detalle)</h3>
+                <div class="table-container">
+                    <table class="data-table">
+                        <thead><tr><th>Edificio</th><th>Servicio</th><th>Folios</th></tr></thead>
+                        <tbody>
+                            ${edificiosDetalle.flatMap(e => {
+                                const serviciosEdif = {};
+                                datosFiltrados.filter(r => extraerEdificio(r[colUbicacion] || "") === e.edificio).forEach(r => {
+                                    let serv = r[colServicio] || "General";
+                                    let fol = parseFloat(r[colTotalFolios]) || 0;
+                                    serviciosEdif[serv] = (serviciosEdif[serv] || 0) + fol;
+                                });
+                                return Object.entries(serviciosEdif).slice(0,5).map(([serv, fol]) => `<tr><td>${e.edificio}</td><td>${serv}</td><td>${fol.toLocaleString()}</td></tr>`);
+                            }).join('')}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+            <div class="timestamp">📅 Última actualización: ${new Date().toLocaleString()}</div>
+        `;
+        
+        document.getElementById('dashboardContent').innerHTML = html;
+        
+        // Destruir gráficos anteriores
+        Object.values(charts).forEach(chart => { if(chart && typeof chart.destroy === 'function') chart.destroy(); });
+        charts = {};
+        
+        // Crear nuevos gráficos con colores llamativos
+        charts.tendencia = new Chart(document.getElementById('chartTendencia'), { 
+            type: 'line', 
+            data: { 
+                labels: Object.keys(foliosPorFecha).slice(0,15), 
+                datasets: [{ label: 'Folios', data: Object.values(foliosPorFecha).slice(0,15), borderColor: '#FF3366', backgroundColor: 'rgba(255,51,102,0.1)', tension: 0.3, fill: true, borderWidth: 3 }] 
+            }, 
+            options: { responsive: true, plugins: { legend: { position: 'top' } } } 
+        });
+        
+        charts.meses = new Chart(document.getElementById('chartMeses'), { 
+            type: 'bar', 
+            data: { 
+                labels: mesesOrdenados, 
+                datasets: [{ label: 'Folios por mes', data: valoresMesesOrdenados, backgroundColor: ['#FF3366','#00C49F','#FFBB28','#FF8042','#8884D8','#FF6B6B','#4ECDC4','#45B7D1','#96CEB4','#FFEEAD','#D4A5A5','#9B59B6'] }] 
+            }, 
+            options: { responsive: true, plugins: { legend: { position: 'top' } } } 
+        });
+        
+        charts.ubicacion = new Chart(document.getElementById('chartUbicacion'), { 
+            type: 'bar', 
+            data: { 
+                labels: Object.keys(foliosPorUbicacion).slice(0,8), 
+                datasets: [{ label: 'Folios', data: Object.values(foliosPorUbicacion).slice(0,8), backgroundColor: '#00BFFF', borderRadius: 8 }] 
+            }, 
+            options: { indexAxis: 'y', responsive: true, plugins: { legend: { position: 'top' } } } 
+        });
+        
+        charts.edificios = new Chart(document.getElementById('chartEdificios'), { 
+            type: 'bar', 
+            data: { 
+                labels: Object.keys(foliosPorEdificio).slice(0,8), 
+                datasets: [{ label: 'Folios', data: Object.values(foliosPorEdificio).slice(0,8), backgroundColor: '#32CD32', borderRadius: 8 }] 
+            }, 
+            options: { responsive: true, plugins: { legend: { position: 'top' } } } 
+        });
+        
+        charts.topUbic = new Chart(document.getElementById('chartTopUbicaciones'), { 
+            type: 'bar', 
+            data: { 
+                labels: topUbicaciones.map(t=>t[0]), 
+                datasets: [{ label: 'Total Folios', data: topUbicaciones.map(t=>t[1]), backgroundColor: '#FF8C00', borderRadius: 8 }] 
+            }, 
+            options: { indexAxis: 'y', responsive: true, plugins: { legend: { position: 'top' } } } 
+        });
+        
+        charts.topEdif = new Chart(document.getElementById('chartTopEdificios'), { 
+            type: 'bar', 
+            data: { 
+                labels: topEdificios.map(t=>t[0]), 
+                datasets: [{ label: 'Reportes (Folios)', data: topEdificios.map(t=>t[1]), backgroundColor: '#9370DB', borderRadius: 8 }] 
+            }, 
+            options: { indexAxis: 'y', responsive: true, plugins: { legend: { position: 'top' } } } 
+        });
+        
+        charts.topCat = new Chart(document.getElementById('chartTopCategorias'), { 
+            type: 'bar', 
+            data: { 
+                labels: topCategorias.map(t=>t[0]), 
+                datasets: [{ label: 'Folios', data: topCategorias.map(t=>t[1]), backgroundColor: '#FF69B4', borderRadius: 8 }] 
+            }, 
+            options: { indexAxis: 'y', responsive: true, plugins: { legend: { position: 'top' } } } 
+        });
+        
+        charts.tipos = new Chart(document.getElementById('chartTiposReporte'), { 
+            type: 'doughnut', 
+            data: { 
+                labels: Object.keys(tipoReporte), 
+                datasets: [{ data: Object.values(tipoReporte), backgroundColor: ['#FF6B6B','#4ECDC4','#FFE66D'], borderWidth: 0 }] 
+            }, 
+            options: { responsive: true, plugins: { legend: { position: 'top' } } } 
+        });
+        
+        // Actualizar opciones de filtros con valores reales
+        const mesesSet = new Set([...datosOriginales.map(r => getMonthName(r[colFechaSolicitud]))].filter(m => m && m !== "Invalid Date"));
+        const ubicSet = new Set(datosOriginales.map(r => r[colUbicacion]).filter(u => u && u !== ""));
+        const edifSet = new Set([...datosOriginales.map(r => extraerEdificio(r[colUbicacion] || ""))].filter(e => e && e !== ""));
+        const servSet = new Set(datosOriginales.map(r => r[colServicio]).filter(s => s && s !== ""));
+        
+        document.getElementById('mesFilter').innerHTML = '<option value="todos">📅 Todos los meses</option>' + [...mesesSet].sort((a,b) => ordenMeses.indexOf(a) - ordenMeses.indexOf(b)).map(m => `<option value="${m}">${m}</option>`).join('');
+        document.getElementById('ubicacionFilter').innerHTML = '<option value="todos">📍 Todas las ubicaciones</option>' + [...ubicSet].map(u => `<option value="${u}">${u}</option>`).join('');
+        document.getElementById('edificioFilter').innerHTML = '<option value="todos">🏢 Todos los edificios</option>' + [...edifSet].map(e => `<option value="${e}">${e}</option>`).join('');
+        document.getElementById('servicioFilter').innerHTML = '<option value="todos">🔧 Todos los servicios</option>' + [...servSet].map(s => `<option value="${s}">${s}</option>`).join('');
+    }
+    
+    function extraerEdificio(ubicacion) {
+        if (!ubicacion) return "Sin edificio";
+        // Intenta extraer primera palabra o número
+        const match = ubicacion.match(/^([A-Za-zÁÉÍÓÚÑ0-9]+)/i);
+        return match ? match[1] : ubicacion.substring(0,10);
+    }
+    
+    function getMonthName(dateStr) {
+        if(!dateStr || dateStr === "") return "Desconocido";
+        const date = new Date(dateStr);
+        if(isNaN(date.getTime())) return "Desconocido";
+        return date.toLocaleString('es', { month: 'long' }).charAt(0).toUpperCase() + date.toLocaleString('es', { month: 'long' }).slice(1);
+    }
+    
+    function toggleAutoRefresh() {
+        autoRefreshActive = !autoRefreshActive;
+        const btn = document.getElementById('autoRefreshBtn');
+        if (autoRefreshActive) {
+            if (autoRefreshInterval) clearInterval(autoRefreshInterval);
+            autoRefreshInterval = setInterval(() => { if(datosOriginales.length) cargarDatos(); }, 60000);
+            btn.textContent = '⏱️ Auto-refresh ON';
+            btn.style.background = '#4ecdc4';
+        } else {
+            if (autoRefreshInterval) clearInterval(autoRefreshInterval);
+            autoRefreshInterval = null;
+            btn.textContent = '⏱️ Auto-refresh OFF';
+            btn.style.background = '#888';
+        }
+    }
+    
+    // Iniciar auto-refresh
+    autoRefreshInterval = setInterval(() => { if(datosOriginales.length) cargarDatos(); }, 60000);
+    
+    // Cargar datos al inicio
+    cargarDatos();
+</script>
+</body>
+</html>
